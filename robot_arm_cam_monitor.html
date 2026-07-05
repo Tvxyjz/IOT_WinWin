@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Robot Arm &amp; ESP32-CAM Monitor</title>
+<script src="https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js"></script>
+<style>
+  :root{
+    --bg: #0b0d0f;
+    --panel: #14171a;
+    --panel-2: #1a1e22;
+    --line: #262b30;
+    --text: #d8dee3;
+    --dim: #767f88;
+    --accent: #4fd18b;
+    --accent-dim: #2d5f47;
+    --warn: #e0a94a;
+    --err: #e0614a;
+    --mono: "IBM Plex Mono", "SFMono-Regular", Consolas, monospace;
+    --sans: "IBM Plex Sans", -apple-system, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body{
+    margin:0;
+    background:
+      radial-gradient(circle at 15% 0%, #10201a 0%, transparent 45%),
+      var(--bg);
+    color:var(--text);
+    font-family:var(--sans);
+    min-height:100vh;
+    padding:28px 18px 60px;
+  }
+  .wrap{ max-width:560px; margin:0 auto; }
+
+  .statusbar{ display:flex; align-items:center; gap:16px; font-size:13px; margin-bottom:20px; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 14px; max-width:560px; flex-wrap:wrap; row-gap:10px; }
+  .status-item{ display:flex; align-items:center; gap:6px; }
+  .status-dot{ width:9px; height:9px; border-radius:50%; background:#555; flex-shrink:0; transition:background .3s; }
+  .status-dot.on{ background:var(--accent); }
+  .status-dot.off{ background:var(--err); }
+  .label{ color:var(--dim); }
+  .val{ font-weight:600; }
+
+  .conn-actions{ display:flex; gap:8px; margin-left:auto; }
+  .conn-actions button{
+    font-family:var(--sans); font-weight:600; font-size:12.5px;
+    border-radius:6px; border:1px solid var(--line); padding:6px 12px; cursor:pointer;
+  }
+  #connectBtn{ background:var(--accent); color:#06140d; border-color:var(--accent); }
+  #connectBtn:hover{ filter:brightness(1.06); }
+  #connectBtn:disabled{ background:#2a3630; color:#5b6b62; border-color:var(--line); cursor:not-allowed; }
+  #disconnectBtn{ background:transparent; color:var(--text); }
+  #disconnectBtn:hover{ border-color:#3a4147; }
+  #disconnectBtn:disabled{ opacity:.4; cursor:not-allowed; }
+
+  .stack{ display:flex; flex-direction:column; gap:16px; max-width:560px; }
+
+  .panel{ background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:18px; }
+  .panel h2{ font-family:var(--mono); font-size:11px; letter-spacing:.1em; text-transform:uppercase; color:var(--dim); margin:0 0 14px; font-weight:600; }
+
+  /* --- Arm controls --- */
+  #controls{ transition:opacity .3s; }
+  #controls.disabled{ opacity:.35; pointer-events:none; }
+  .section{ color:var(--dim); font-size:11.5px; margin:14px 0 8px; font-family:var(--mono); letter-spacing:.08em; text-transform:uppercase; }
+  table.armgrid{ margin:0 auto; border-collapse:separate; border-spacing:8px; width:100%; }
+  table.armgrid td{
+    width:auto; height:56px; font-size:12.5px; font-weight:700;
+    background:var(--panel-2); border:1px solid var(--line); border-radius:10px;
+    cursor:pointer; color:var(--text); text-align:center; vertical-align:middle;
+    -webkit-user-select:none; user-select:none; touch-action:manipulation;
+    transition:background .15s, transform .1s;
+  }
+  table.armgrid td:active{ background:var(--accent-dim); color:#eafff3; transform:translateY(1px); }
+  table.armgrid td.home-btn{ background:var(--accent); color:#06140d; }
+  table.armgrid td.home-btn:active{ background:#3fb379; }
+  table.armgrid td.blank{ background:transparent !important; border:none !important; cursor:default; }
+
+  /* --- Camera monitor --- */
+  .frame{ background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:18px; display:flex; flex-direction:column; }
+  .frame-head{ display:flex; justify-content:space-between; align-items:baseline; margin-bottom:12px; }
+  .frame-head h2{ margin:0; }
+  .frame-meta{ font-family:var(--mono); font-size:11.5px; color:var(--dim); }
+
+  .imgbox{
+    flex:1; display:flex; align-items:center; justify-content:center;
+    background:
+      linear-gradient(45deg, #16191c 25%, transparent 25%),
+      linear-gradient(-45deg, #16191c 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #16191c 75%),
+      linear-gradient(-45deg, transparent 75%, #16191c 75%);
+    background-size:16px 16px;
+    background-position:0 0, 0 8px, 8px -8px, -8px 0px;
+    background-color:#0f1113;
+    border-radius:8px;
+    overflow:hidden;
+    min-height:240px;
+    position:relative;
+  }
+  .imgbox img{ max-width:100%; max-height:380px; display:block; }
+  .placeholder{ color:var(--dim); font-family:var(--mono); font-size:12.5px; text-align:center; padding:20px; }
+
+  .progress-wrap{ margin-top:10px; }
+  .progress-track{ height:6px; background:var(--panel-2); border-radius:4px; overflow:hidden; border:1px solid var(--line); }
+  .progress-fill{ height:100%; width:0%; background:var(--accent); transition:width .15s ease; }
+  .progress-label{ font-family:var(--mono); font-size:11px; color:var(--dim); margin-top:6px; display:flex; justify-content:space-between; }
+
+  .log{
+    font-family:var(--mono); font-size:11.5px; color:var(--dim);
+    background:var(--panel-2); border:1px solid var(--line); border-radius:8px;
+    padding:10px 12px; height:150px; overflow-y:auto; margin-top:16px;
+  }
+  .log div{ padding:2px 0; border-bottom:1px dashed #1f2327; }
+  .log div:last-child{ border-bottom:none; }
+  .log .t-err{ color:var(--err); }
+  .log .t-ok{ color:var(--accent); }
+  .log .t-warn{ color:var(--warn); }
+
+  .actions{ display:flex; gap:8px; margin-top:12px; }
+  .actions button{ width:auto; flex:1; font-family:var(--sans); font-weight:600; font-size:13px; border-radius:7px; border:1px solid var(--line); padding:9px 12px; cursor:pointer; background:transparent; color:var(--text); }
+  .actions button:hover{ border-color:#3a4147; }
+  .actions button:disabled{ opacity:.4; cursor:not-allowed; }
+
+  ::-webkit-scrollbar{ width:8px; }
+  ::-webkit-scrollbar-thumb{ background:#2a2f34; border-radius:4px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="statusbar">
+    <div class="status-item">
+      <div class="status-dot" id="brokerDot"></div>
+      <span class="label">Broker:</span>
+      <span class="val" id="brokerTxt">--</span>
+    </div>
+    <div class="status-item">
+      <div class="status-dot" id="robotDot"></div>
+      <span class="label">Robot:</span>
+      <span class="val" id="robotTxt">--</span>
+    </div>
+    <div class="status-item">
+      <div class="status-dot" id="cameraDot"></div>
+      <span class="label">Camera:</span>
+      <span class="val" id="cameraTxt">--</span>
+    </div>
+    <div class="conn-actions">
+      <button id="connectBtn">Connect</button>
+      <button id="disconnectBtn" disabled>Disconnect</button>
+    </div>
+  </div>
+
+  <div class="stack">
+
+    <!-- CAMERA MONITOR -->
+    <div class="frame">
+      <div class="frame-head">
+        <h2>Latest frame</h2>
+        <span class="frame-meta" id="frameMeta">waiting for image…</span>
+      </div>
+
+      <div class="imgbox" id="imgBox">
+        <div class="placeholder" id="placeholder">
+          No frame decoded yet.<br>Waiting for the broker connection…
+        </div>
+        <img id="photo" style="display:none">
+      </div>
+
+      <div class="progress-wrap">
+        <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+        <div class="progress-label">
+          <span id="progressText">0 / 0 chunks</span>
+          <span id="progressImgId">—</span>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button id="captureBtn">Capture</button>
+        <button id="clearBtn">Clear log</button>
+      </div>
+    </div>
+
+    <!-- ARM CONTROLS -->
+    <div class="panel">
+      <h2>Robot arm</h2>
+      <div id="controls" class="disabled">
+        <table class="armgrid">
+          <tr>
+            <td onpointerdown="pub('TURN_RIGHT_RM')" onpointerup="pub('99')" onpointerleave="pub('99')">TR_RBA</td>
+            <td onpointerdown="pub('EXTEND')"        onpointerup="pub('99')" onpointerleave="pub('99')">EXTEND</td>
+            <td onpointerdown="pub('UPPER')"         onpointerup="pub('99')" onpointerleave="pub('99')">UPPER</td>
+          </tr>
+          <tr>
+            <td onpointerdown="pub('TURN_LEFT_RM')"  onpointerup="pub('99')" onpointerleave="pub('99')">TL_RBA</td>
+            <td onpointerdown="pub('RESTACK')"       onpointerup="pub('99')" onpointerleave="pub('99')">RESTACK</td>
+            <td onpointerdown="pub('LOWER')"         onpointerup="pub('99')" onpointerleave="pub('99')">LOWER</td>
+          </tr>
+          <tr>
+            <td onpointerdown="pub('UPPER_G')"       onpointerup="pub('99')" onpointerleave="pub('99')">UPPER_G</td>
+            <td onpointerdown="pub('ROTATE_RM_L')"   onpointerup="pub('99')" onpointerleave="pub('99')">RT_L</td>
+            <td onpointerdown="pub('GRIP')"          onpointerup="pub('99')" onpointerleave="pub('99')">GRIP</td>
+          </tr>
+          <tr>
+            <td onpointerdown="pub('LOWER_G')"       onpointerup="pub('99')" onpointerleave="pub('99')">LOWER_G</td>
+            <td onpointerdown="pub('ROTATE_RM_R')"   onpointerup="pub('99')" onpointerleave="pub('99')">RT_R</td>
+            <td onpointerdown="pub('UN_GRIP')"       onpointerup="pub('99')" onpointerleave="pub('99')">UN_GRIP</td>
+          </tr>
+          <tr>
+            <td onpointerdown="pub('REPORT')"        onpointerup="pub('99')" onpointerleave="pub('99')">REPORT</td>
+            <td class="home-btn" onpointerdown="pub('home')" onpointerup="pub('99')" onpointerleave="pub('99')">&#129470; HOME</td>
+            <td onpointerdown="pub('GROUND_POS')"    onpointerup="pub('99')" onpointerleave="pub('99')">GROUND_POS</td>
+          </tr>
+        </table>
+      </div>
+    </div>
+
+    <!-- LOG -->
+    <div class="panel">
+      <h2>Activity log</h2>
+      <div class="log" id="log"></div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+(function(){
+  // ======== HARDCODED CONNECTION SETTINGS — EDIT THESE ========
+  var EMQX_HOST   = "m50eb349.ala.asia-southeast1.emqxsl.com"; // e.g. xxxxx.ala.us-east-1.emqxsl.com
+  var EMQX_PORT   = 8084;
+  var EMQX_PATH   = "/mqtt";
+  var USE_TLS     = true;                        // EMQX Cloud requires wss://
+  var MQTT_USER   = "APPSUBSCRIBER_MIT";
+  var MQTT_PASS   = "EFG4g6w5kF7ebzn";
+
+  var ARM_TOPIC    = "robotarm/control";
+  var STATUS_TOPIC = "robotarm/status";
+  var CAMERA_TOPIC = "esp32cam/photo";
+  var CAPTURE_TOPIC = "esp32cam/capture";
+  // ==============================================================
+
+  var $ = function(id){ return document.getElementById(id); };
+
+  var els = {
+    brokerDot: $('brokerDot'), brokerTxt: $('brokerTxt'),
+    robotDot: $('robotDot'), robotTxt: $('robotTxt'),
+    cameraDot: $('cameraDot'), cameraTxt: $('cameraTxt'),
+    connectBtn: $('connectBtn'), disconnectBtn: $('disconnectBtn'),
+    controls: $('controls'),
+    frameMeta: $('frameMeta'), placeholder: $('placeholder'), photo: $('photo'),
+    progressFill: $('progressFill'), progressText: $('progressText'), progressImgId: $('progressImgId'),
+    captureBtn: $('captureBtn'), clearBtn: $('clearBtn'), log: $('log')
+  };
+
+  var CAMERA_IDLE_TIMEOUT_MS = 8000; // no chunks for this long -> back to "Idle"
+  var cameraIdleTimer = null;
+
+  function markCameraActive(){
+    els.cameraDot.className = 'status-dot on';
+    els.cameraTxt.textContent = 'Receiving';
+    if(cameraIdleTimer) clearTimeout(cameraIdleTimer);
+    cameraIdleTimer = setTimeout(function(){
+      els.cameraDot.className = 'status-dot off';
+      els.cameraTxt.textContent = 'Idle';
+    }, CAMERA_IDLE_TIMEOUT_MS);
+  }
+
+  function resetCameraStatus(){
+    if(cameraIdleTimer) clearTimeout(cameraIdleTimer);
+    els.cameraDot.className = 'status-dot off';
+    els.cameraTxt.textContent = 'Unknown';
+  }
+
+  var client = null;
+  var inflight = {};
+  var lastCompletedId = null;
+
+  function logLine(msg, type){
+    var div = document.createElement('div');
+    if(type) div.className = 't-' + type;
+    var ts = new Date().toLocaleTimeString();
+    div.textContent = '[' + ts + '] ' + msg;
+    els.log.appendChild(div);
+    els.log.scrollTop = els.log.scrollHeight;
+  }
+
+  function resetProgress(){
+    els.progressFill.style.width = '0%';
+    els.progressText.textContent = '0 / 0 chunks';
+    els.progressImgId.textContent = '—';
+  }
+
+  function updateProgress(id, received, total){
+    var pct = total ? Math.round((received/total) * 100) : 0;
+    els.progressFill.style.width = pct + '%';
+    els.progressText.textContent = received + ' / ' + total + ' chunks';
+    els.progressImgId.textContent = 'id ' + id;
+  }
+
+  // Parses "imageId|chunkIndex|totalChunks|<base64 chunk...>"
+  function parsePacket(str){
+    var idx1 = str.indexOf('|');
+    if(idx1 === -1) return null;
+    var idx2 = str.indexOf('|', idx1 + 1);
+    if(idx2 === -1) return null;
+    var idx3 = str.indexOf('|', idx2 + 1);
+    if(idx3 === -1) return null;
+
+    var imageId = str.slice(0, idx1);
+    var chunkIndex = parseInt(str.slice(idx1 + 1, idx2), 10);
+    var totalChunks = parseInt(str.slice(idx2 + 1, idx3), 10);
+    var data = str.slice(idx3 + 1);
+
+    if(Number.isNaN(chunkIndex) || Number.isNaN(totalChunks)) return null;
+    return { imageId: imageId, chunkIndex: chunkIndex, totalChunks: totalChunks, data: data };
+  }
+
+  function handleCameraMessage(payloadStr){
+    var pkt = parsePacket(payloadStr);
+    if(!pkt){
+      logLine('Received a camera message that did not match the expected format, ignored.', 'warn');
+      return;
+    }
+
+    var imageId = pkt.imageId, chunkIndex = pkt.chunkIndex, totalChunks = pkt.totalChunks, data = pkt.data;
+
+    if(!inflight[imageId]){
+      inflight[imageId] = { total: totalChunks, received: 0, chunks: new Array(totalChunks).fill(null) };
+      logLine('New image id ' + imageId + ' started (' + totalChunks + ' chunks expected).');
+    }
+
+    var entry = inflight[imageId];
+    if(entry.chunks[chunkIndex] === null){
+      entry.chunks[chunkIndex] = data;
+      entry.received += 1;
+    }
+
+    updateProgress(imageId, entry.received, entry.total);
+
+    if(entry.received === entry.total){
+      var base64 = entry.chunks.join('');
+      renderImage(imageId, base64);
+      delete inflight[imageId];
+      Object.keys(inflight).forEach(function(k){
+        if(k !== imageId){
+          logLine('Discarding incomplete image id ' + k + '.', 'warn');
+          delete inflight[k];
+        }
+      });
+    }
+  }
+
+  function renderImage(imageId, base64){
+    try{
+      var dataUrl = 'data:image/jpeg;base64,' + base64;
+      els.photo.src = dataUrl;
+      els.photo.style.display = 'block';
+      els.placeholder.style.display = 'none';
+
+      var byteChars = atob(base64);
+      var byteLength = byteChars.length;
+
+      lastCompletedId = imageId;
+      els.frameMeta.textContent = 'id ' + imageId + ' · ' + (byteLength/1024).toFixed(1) + ' KB · ' + new Date().toLocaleTimeString();
+      logLine('Image id ' + imageId + ' decoded successfully (' + byteLength + ' bytes).', 'ok');
+    } catch(e){
+      logLine('Failed to decode image id ' + imageId + ': ' + e.message, 'err');
+    }
+  }
+
+  els.captureBtn.addEventListener('click', function(){
+    if(client && client.connected){
+      client.publish(CAPTURE_TOPIC, payload = '0');
+      logLine('Published "' + payload + '" to "' + ARM_TOPIC + '".', 'ok');
+    } else {
+      logLine('Cannot capture: not connected to broker.', 'warn');
+    }
+  });
+
+  els.clearBtn.addEventListener('click', function(){ els.log.innerHTML = ''; });
+
+  function pub(value){
+    if(client && client.connected){ client.publish(ARM_TOPIC, value); }
+  }
+  window.pub = pub;
+
+  function connect(){
+    var scheme = USE_TLS ? 'wss' : 'ws';
+    var url = scheme + '://' + EMQX_HOST + ':' + EMQX_PORT + EMQX_PATH;
+
+    els.connectBtn.disabled = true;
+    els.brokerDot.className = 'status-dot';
+    els.brokerTxt.textContent = 'Connecting...';
+    els.cameraDot.className = 'status-dot';
+    els.cameraTxt.textContent = 'Waiting...';
+    logLine('Connecting to ' + url + ' …');
+
+    client = mqtt.connect(url, {
+      clientId: 'webviewer-' + Math.random().toString(16).slice(2, 10),
+      username: MQTT_USER,
+      password: MQTT_PASS,
+      clean: true,
+      reconnectPeriod: 4000,
+      connectTimeout: 8000
+    });
+
+    client.on('connect', function(){
+      els.brokerDot.className = 'status-dot on';
+      els.brokerTxt.textContent = 'Connected';
+      els.disconnectBtn.disabled = false;
+      logLine('Connected to broker.', 'ok');
+      client.subscribe(STATUS_TOPIC);
+      client.subscribe(CAMERA_TOPIC, function(err){
+        if(err) logLine('Subscribe to camera topic failed: ' + err.message, 'err');
+        else logLine('Subscribed to "' + CAMERA_TOPIC + '".', 'ok');
+      });
+    });
+
+    client.on('reconnect', function(){
+      logLine('Reconnecting…', 'warn');
+    });
+
+    client.on('message', function(topic, payload){
+      if(topic === STATUS_TOPIC){
+        var online = payload.toString() === 'online';
+        els.robotDot.className = online ? 'status-dot on' : 'status-dot off';
+        els.robotTxt.textContent = online ? 'Online' : 'Offline';
+        if(online){ els.controls.classList.remove('disabled'); }
+        else { els.controls.classList.add('disabled'); }
+      } else if(topic === CAMERA_TOPIC){
+        markCameraActive();
+        handleCameraMessage(payload.toString());
+      }
+    });
+
+    client.on('close', function(){
+      els.brokerDot.className = 'status-dot off';
+      els.brokerTxt.textContent = 'Disconnected';
+      els.robotDot.className = 'status-dot off';
+      els.robotTxt.textContent = 'Unknown';
+      resetCameraStatus();
+      els.controls.classList.add('disabled');
+      els.connectBtn.disabled = false;
+      els.disconnectBtn.disabled = true;
+    });
+
+    client.on('error', function(e){
+      els.brokerDot.className = 'status-dot off';
+      els.brokerTxt.textContent = 'Auth/Error';
+      logLine('MQTT error: ' + e.message, 'err');
+    });
+  }
+
+  function disconnect(){
+    if(client){
+      client.end(true);
+      client = null;
+    }
+    inflight = {};
+    resetProgress();
+    els.brokerDot.className = 'status-dot off';
+    els.brokerTxt.textContent = 'Disconnected';
+    els.robotDot.className = 'status-dot off';
+    els.robotTxt.textContent = 'Unknown';
+    resetCameraStatus();
+    els.controls.classList.add('disabled');
+    els.connectBtn.disabled = false;
+    els.disconnectBtn.disabled = true;
+    logLine('Disconnected by user.');
+  }
+
+  els.connectBtn.addEventListener('click', connect);
+  els.disconnectBtn.addEventListener('click', disconnect);
+})();
+</script>
+</body>
+</html>
